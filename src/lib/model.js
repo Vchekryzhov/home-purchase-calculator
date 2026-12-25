@@ -64,19 +64,45 @@ const backwardReserve = (schedule, incomes, start, q) => {
   return reserve;
 };
 
+// For every month of work, the contribution plus discounted expenses must fit
+// the savings at the deal. Each extra ruble down saves one unit of annuity
+// per payment. After move-in the annuity alone already fits the growing budget.
+const largestContribution = (context, month, price, installment, floor, limit) => {
+  const { inputs, workMonths, waiting, rents, incomes, q } = context;
+  const unitPayment = paymentForTerm(1, inputs.mortgageRate);
+  let discount = 1, nonLoanCost = 0, loanCostPerRuble = 0;
+  for (let t = 0; t < workMonths; t += 1) {
+    discount /= q;
+    nonLoanCost += (rents[month + t] + installment - incomes[month + t]) * discount;
+    if (t < MAX_LOAN_MONTHS) loanCostPerRuble += unitPayment * discount;
+    // down * (1 - loanCostPerRuble) <= savings - nonLoanCost - price * loanCostPerRuble.
+    // Later prefixes can impose a lower bound instead; the final reserve check
+    // verifies those against the largest contribution allowed by the upper bounds.
+    if (loanCostPerRuble >= 1) break;
+    const upper = (waiting[month] - nonLoanCost - price * loanCostPerRuble) / (1 - loanCostPerRuble);
+    limit = Math.min(limit, upper);
+  }
+  return Math.max(floor, limit);
+};
+
 const candidate = (context, month, cashPurchase) => {
   const { inputs, workMonths, renovationCost, growth, waiting, rents, incomes } = context;
   const index = Math.pow(growth, month / 12), price = inputs.propertyPrice * index;
   const minimumDownPayment = price * inputs.downPaymentPercent / 100;
-  const down = cashPurchase ? price : Math.max(minimumDownPayment, price - incomes[month] / paymentForTerm(1, inputs.mortgageRate), 0);
-  if (down > price) return null;
-  const principal = price - down, annuity = paymentForTerm(principal, inputs.mortgageRate);
+  const floor = cashPurchase ? price : Math.max(minimumDownPayment, price - incomes[month] / paymentForTerm(1, inputs.mortgageRate), 0);
+  const limit = Math.min(price, waiting[month]);
+  if (floor > limit) return null;
   const cost = renovationCost * index, installment = workMonths ? cost / workMonths : 0;
+  const maximize = context.fast && limit > floor;
+  const down = maximize ? largestContribution(context, month, price, installment, floor, limit) : floor;
+  const principal = price - down, annuity = paymentForTerm(principal, inputs.mortgageRate);
   const schedule = expenses(context, month, workMonths, installment, principal, annuity);
   const totalReserve = prefixReserve(schedule.full, incomes, month, context.q);
   const deficitReserve = prefixReserve(schedule.base, incomes, month, context.q);
   const totalRequiredSavings = down + totalReserve;
-  if (waiting[month] < totalRequiredSavings) return null;
+  // The algebraic bound and the simulated schedule can differ by roundoff.
+  const tolerance = maximize ? 1e-6 : 0;
+  if (totalRequiredSavings > waiting[month] + tolerance) return null;
   return {
     kind: principal > 0 ? 'mortgage' : 'cash', dealMonth: month, moveMonth: month + workMonths, workMonths,
     propertyPriceAtDeal: price, renovationCostAtDeal: cost, renovationMonthlyPayment: installment,
@@ -84,7 +110,7 @@ const candidate = (context, month, cashPurchase) => {
     savingsGoal: {
       minimumDownPayment, actualDownPayment: principal > 0 ? down : 0, cashPurchasePrice: principal > 0 ? 0 : price,
       renovationSavings: totalReserve - deficitReserve, deficitReserve, totalReserve, totalRequiredSavings,
-      optionalSurplus: waiting[month] - totalRequiredSavings
+      optionalSurplus: Math.max(0, waiting[month] - totalRequiredSavings)
     },
     loan: principal > 0 ? { principal, contractualAnnuity: annuity, firstMonthInterest: principal * context.rate } : null
   };
@@ -203,7 +229,7 @@ export const calculate = (rawInputs, repaymentMode, renovation = NO_RENOVATION, 
       waiting.push(balance);
       balance = q * balance + incomes[month] - rents[month];
     }
-    const context = { inputs, workMonths, renovationCost, growth, q, rate: inputs.mortgageRate / 100 / 12, waiting, rents, incomes };
+    const context = { inputs, workMonths, renovationCost, growth, q, fast: repaymentMode === 'fast', rate: inputs.mortgageRate / 100 / 12, waiting, rents, incomes };
     for (let month = 0; month < waiting.length && month + workMonths <= SIMULATION_HORIZON_MONTHS; month += 1) {
       const needMortgage = (!plans.earliest && month <= AFFORDABILITY_HORIZON_MONTHS) || !plans.interestBelowRent;
       const mortgage = needMortgage ? candidate(context, month, false) : null;
@@ -211,7 +237,7 @@ export const calculate = (rawInputs, repaymentMode, renovation = NO_RENOVATION, 
       if (!plans.cash) plans.cash = candidate(context, month, true);
       if (!plans.interestBelowRent && mortgage && (mortgage.loan ? mortgage.loan.firstMonthInterest : 0) < mortgage.indexedRentAtDeal) plans.interestBelowRent = mortgage;
     }
-    for (const key of Object.keys(plans)) if (plans[key]) fillLedger(context, plans[key], repaymentMode === 'fast');
+    for (const key of Object.keys(plans)) if (plans[key]) fillLedger(context, plans[key], context.fast);
   }
   const selectedPlan = invalid ? null : plans[selectedCriterion];
   return {

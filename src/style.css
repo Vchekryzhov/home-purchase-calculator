@@ -31,6 +31,13 @@ label b { float: right; color: #94a3b8; font-weight: 400; font-size: 12px; }
 .hint-popover .hint-links { margin-top: 10px; padding-left: 0; list-style: none; }
 .hint-popover.above { top: auto; bottom: calc(100% + 8px); max-height: min(420px, 50vh); }
 .hint.above-host::after { top: auto; bottom: 100%; }
+.hint-line { position: relative; }
+.renovation-fields .hint-line { display: flex; }
+.hint-line .hint { position: static; flex: 0 0 18px; }
+.hint-line .hint::after { left: 0; width: min(292px, 100%); pointer-events: none; }
+.hint-line .hint-popover { left: 0; max-width: 100%; visibility: hidden; }
+.hint-line .hint:is(:hover, :focus)::after { pointer-events: auto; }
+.hint-line .hint:is(:hover, :focus) .hint-popover { visibility: visible; }
 input[type=number] { width: 100%; height: 44px; margin-top: 8px; border: 1px solid #dbe3e8; border-radius: 11px; background: #fff; padding: 0 12px; color: #0f172a; font: inherit; font-size: 16px; }
 .currency-field { position: relative; }.currency-field input { width: 100%; height: 44px; margin-top: 8px; border: 1px solid #dbe3e8; border-radius: 11px; background: #fff; padding: 0 36px 0 12px; color: #0f172a; font: inherit; font-size: 16px; }.currency-field span { position: absolute; right: 12px; bottom: 12px; color: #64748b; font-size: 15px; font-weight: 500; }
 input:focus { outline: 3px solid #ccfbf1; border-color: #0f766e; }
