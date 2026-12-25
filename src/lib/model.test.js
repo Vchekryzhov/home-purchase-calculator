@@ -59,9 +59,60 @@ describe('slice 2: fixed budget and indexed waiting', () => {
   });
 });
 
-describe('slice 3: smallest-admissible down payment', () => {
+describe('slice 3: down payment by repayment mode', () => {
+  it('uses the available savings before accruing interest only in fast mode (#36)', () => {
+    const inputs = { ...model.DEFAULTS, savings: 6_000_000, monthlySavings: 300_000 };
+    const fast = model.calculate(inputs, 'fast').selectedPlan;
+    expect(fast.savingsGoal).toMatchObject({ minimumDownPayment: 2_000_000, actualDownPayment: 6_000_000, totalReserve: 0 });
+    expect(fast.loan.principal).toBe(4_000_000);
+    expect(fast.loan.contractualAnnuity).toBeCloseTo(56_702.39, 2);
+    expect(fast.ledger[0].interest).toBeCloseTo(4_000_000 * 0.169 / 12, 2);
+    expect(fast.ledger[0].cashAfterDeal).toBe(0);
+    const long = model.calculate(inputs, 'long').selectedPlan;
+    expect(long.savingsGoal.actualDownPayment).toBe(2_000_000);
+    expect(long.loan.principal).toBe(8_000_000);
+  });
+
+  it('reserves six months of work and payments at the reduced principal', () => {
+    const inputs = { propertyPrice: 360_000, savings: 180_000, rent: 1_000, downPaymentPercent: 20 };
+    const plan = model.calculate(inputs, 'fast', { needed: true, cost: 60_000, months: 6 }).selectedPlan;
+    // Rent consumes the entire income: down + 60,000 + 6 × (360,000 − down) / 360 = 180,000.
+    expect(plan.savingsGoal.actualDownPayment).toBeCloseTo(114_000 * 60 / 59, 2);
+    expect(plan.savingsGoal.renovationSavings).toBeCloseTo(60_000, 2);
+    expect(plan.savingsGoal.deficitReserve).toBeCloseTo(6 * plan.loan.contractualAnnuity, 2);
+    expect(plan.savingsGoal.optionalSurplus).toBeLessThan(0.01);
+  });
+
+  it('can buy now when a larger contribution frees more reserve than it costs', () => {
+    const inputs = { propertyPrice: 10_000_000, savings: 7_000_000, downPaymentPercent: 20,
+      mortgageRate: 16.9, rent: 120_000, monthlySavings: 51_000 };
+    const renovation = { needed: true, cost: 120_000, months: 120 };
+    const plan = model.calculate(inputs, 'fast', renovation).selectedPlan;
+    expect(plan.dealMonth).toBe(0);
+    expect(plan.savingsGoal.actualDownPayment).toBe(7_000_000);
+    expect(plan.savingsGoal.totalReserve).toBe(0);
+    expect(model.calculate(inputs, 'long', renovation).selectedPlan.dealMonth).toBe(52);
+  });
+
+  it('uses the unrounded contribution for the strict interest threshold', () => {
+    const inputs = { propertyPrice: 1000, savings: 500, downPaymentPercent: 20,
+      mortgageRate: 12, monthlySavings: 10, rent: 6.000001 };
+    const renovation = { needed: true, cost: 110 - model.paymentForTerm(600, 12), months: 1 };
+    const plan = model.calculate(inputs, 'fast', renovation, 'interestBelowRent').selectedPlan;
+    expect(plan.dealMonth).toBe(0);
+    expect(plan.savingsGoal.actualDownPayment).toBeCloseTo(400, 9);
+    expect(plan.loan.firstMonthInterest).toBeCloseTo(6, 9);
+  });
+
+  it('caps the contribution at the price and leaves excess cash outside the purchase', () => {
+    const plan = model.calculate({ ...model.DEFAULTS, savings: 11_000_000 }, 'fast').selectedPlan;
+    expect(plan.loan).toBeNull();
+    expect(plan.ledger[0].purchaseCapital).toBe(10_000_000);
+    expect(plan.ledger[0].cashAfterDeal).toBe(1_000_000);
+  });
+
   for (const id of ['target-interior-floor', 'matrix-rich-surplus']) {
-    it(`uses only the percentage and annuity floors: ${id}`, () => {
+    it(`respects the percentage and annuity floors: ${id}`, () => {
       const result = run(id), plan = result.plans.earliest;
       const golden = fixtures[id].expected.plans.earliest;
       expect(plan.dealMonth).toBe(golden.dealMonth);
@@ -193,8 +244,8 @@ describe('slice 8: fast-mode protected early repayment', () => {
 
 describe('slice 9: interestBelowRent threshold search', () => {
   const cases = [
-    ['matrix-threshold-base', 144], ['rich-fast', 118], ['target-payoff-beyond720', 432],
-    ['matrix-cash-future-income', 0], ['matrix-immediate-reserve', null], ['target-strict-equality', null]
+    ['matrix-threshold-base', 144], ['rich-fast', 21], ['target-payoff-beyond720', 432],
+    ['matrix-cash-future-income', 0], ['matrix-immediate-reserve', 41], ['target-strict-equality', null]
   ];
   for (const [id, dealMonth] of cases) {
     it(`finds the first qualifying boundary with strictly lower first-month interest: ${id}`, () => {
